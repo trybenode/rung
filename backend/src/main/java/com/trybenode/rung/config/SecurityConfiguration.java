@@ -14,6 +14,7 @@ public class SecurityConfiguration {
 	SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 		return http
 				.csrf(csrf -> csrf.disable())
+                .cors(Customizer.withDefaults())
 				.sessionManagement(session -> session
 						.sessionCreationPolicy(
 								SessionCreationPolicy.STATELESS))
@@ -23,7 +24,7 @@ public class SecurityConfiguration {
 						.requestMatchers(HttpMethod.POST, "/auth/challenge", "/auth/verify").permitAll()
 						.requestMatchers(HttpMethod.GET, "/health", "/freelancers/**").permitAll()
 						.requestMatchers("/admin/**").hasAuthority("SCOPE_rung.admin")
-						.requestMatchers("/support/**", "/disputes/**/analyze").hasAuthority("SCOPE_rung.arbiter")
+						.requestMatchers("/support/**", "/disputes/*/*/analyze").hasAuthority("SCOPE_rung.arbiter")
 						.anyRequest().authenticated())
 				.oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
 				.build();
