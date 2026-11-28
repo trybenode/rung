@@ -1,0 +1,8 @@
+CREATE TABLE admin_audit (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_address VARCHAR(56) NOT NULL,
+    target_address VARCHAR(56) NOT NULL,
+    action VARCHAR(32) NOT NULL,
+    tier VARCHAR(20) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
