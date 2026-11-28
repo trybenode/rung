@@ -19,9 +19,36 @@ docker run --name rung-postgres \
   -d postgres:17
 ```
 
-
 ```
 docker exec rung-postgres \
   psql -U rung -d rung \
   -c "\dt"
 ```
+
+
+
+| Layer      | What it does                                  |                                                                                                                                                          |
+| ---------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Entity     | Represents a database record as a Java object |                                                                                                                                                          |
+| Repository | Reads and writes database records             | Dependecy injection is used to allow us replace real repository with mock during testing, so we can test business logic without connecting to postgreSQL |
+| Service    | Contains application rules and decisions      |                                                                                                                                                          |
+| Controller | Handles HTTP requests and responses           |                                                                                                                                                          |
+| DTO        | Defines the JSON data returned to clients     | Records                                                                                                                                                  |
+
+rung/
+├── RungBackendApplication.java
+├── controller/
+ │   ├── HealthController.java
+ │   └── FreelancerController.java
+├── service/
+ │   └── FreelancerService.java
+├── repository/
+│   └── FreelancerRepository.java
+├── entity/
+│   └── FreelancerProfile.java
+└── dto/
+    └── FreelancerResponse.java
+
+
+
+One temporary detail: `<span>reviewWindowSecs</span>` is nullable. Our API specification requires this field, but we haven't yet established the exact trust-tier deadlines with the smart contract implementation. We'll connect it to the contract-approved tier policy before integration.

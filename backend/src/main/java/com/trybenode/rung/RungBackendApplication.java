@@ -1,3 +1,4 @@
+// application entry point 
 package com.trybenode.rung;
 
 import org.springframework.boot.SpringApplication;
