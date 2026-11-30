@@ -11,8 +11,8 @@
 //! - The arbiter can only act on a disputed milestone, and only choose how that milestone's
 //!   money is split between freelancer and client. The arbiter fee is a fixed amount set in the
 //!   job terms, the same whichever side wins.
-//! - No path leaves funds stuck: client silent -> auto-release; arbiter silent -> default split;
-//!   freelancer never accepts -> client cancels; freelancer stops working -> client reclaims.
+//! - Timeout paths cover a silent client or arbiter and inactive or unaccepted work.
+//!   Access still depends on network availability and restoration of archived contract state.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
@@ -52,6 +52,8 @@ pub enum Error {
     TooMuchEvidence = 13,
     /// Arbiter fee is negative, or not smaller than every milestone.
     BadArbiterFee = 14,
+    /// The submitted ruling was based on an older evidence set.
+    EvidenceChanged = 15,
 }
 
 #[contracttype]
@@ -133,6 +135,8 @@ pub struct Job {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Dispute {
     pub raised_at: u64,
+    /// Incremented whenever either party adds on-chain evidence.
+    pub evidence_version: u32,
     pub client_evidence: Vec<BytesN<32>>,
     pub freelancer_evidence: Vec<BytesN<32>>,
     /// Fingerprint of the written ruling, set when the arbiter rules.
@@ -422,6 +426,7 @@ impl RungEscrow {
         client_evidence.push_back(evidence);
         let dispute = Dispute {
             raised_at: now,
+            evidence_version: 0,
             client_evidence,
             freelancer_evidence: Vec::new(&env),
             ruling_hash: None,
@@ -466,6 +471,7 @@ impl RungEscrow {
             }
             dispute.freelancer_evidence.push_back(evidence);
         }
+        dispute.evidence_version += 1;
         Self::save_dispute(&env, job_id, index, &dispute);
         EvidenceAdded { job_id, index, by: party }.publish(&env);
         Ok(())
@@ -479,6 +485,7 @@ impl RungEscrow {
         index: u32,
         ruling: Ruling,
         ruling_hash: BytesN<32>,
+        expected_evidence_version: u32,
     ) -> Result<(), Error> {
         let mut job = Self::load(&env, job_id)?;
         job.arbiter.require_auth();
@@ -490,6 +497,14 @@ impl RungEscrow {
             if bps == 0 || bps >= 10_000 {
                 return Err(Error::BadRuling);
             }
+        }
+        // Check the reviewed evidence set before the first token transfer.
+        let mut dispute = Self::load_dispute(&env, job_id, index)?;
+        if env.ledger().timestamp() < dispute.raised_at.saturating_add(job.terms.dispute_window) {
+            return Err(Error::WindowOpen);
+        }
+        if dispute.evidence_version != expected_evidence_version {
+            return Err(Error::EvidenceChanged);
         }
 
         let fee = job.terms.arbiter_fee;
@@ -506,14 +521,13 @@ impl RungEscrow {
                 MilestoneStatus::Refunded
             }
             Ruling::Split(bps) => {
-                let to_freelancer = pool * (bps as i128) / BPS;
+                let to_freelancer = mul_bps(pool, bps);
                 Self::pay_freelancer(&env, &job, to_freelancer);
                 Self::pay(&env, &job, &job.client, pool - to_freelancer);
                 MilestoneStatus::Split
             }
         };
 
-        let mut dispute = Self::load_dispute(&env, job_id, index)?;
         dispute.ruling_hash = Some(ruling_hash);
         Self::save_dispute(&env, job_id, index, &dispute);
 
@@ -621,6 +635,7 @@ impl RungEscrow {
     // ------------------------------------------------------------------
 
     fn load(env: &Env, job_id: u32) -> Result<Job, Error> {
+        env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
         let key = DataKey::Job(job_id);
         let job = env.storage().persistent().get(&key).ok_or(Error::NoSuchJob)?;
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
@@ -634,6 +649,7 @@ impl RungEscrow {
     }
 
     fn load_dispute(env: &Env, job_id: u32, index: u32) -> Result<Dispute, Error> {
+        env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
         let key = DataKey::Dispute(job_id, index);
         let d = env.storage().persistent().get(&key).ok_or(Error::WrongState)?;
         env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
@@ -683,10 +699,16 @@ impl RungEscrow {
     fn pay_freelancer(env: &Env, job: &Job, gross: i128) {
         let fee_bps: u32 = env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0);
         let fee_recipient: Address = env.storage().instance().get(&DataKey::FeeRecipient).unwrap();
-        let fee = gross * (fee_bps as i128) / BPS;
+        let fee = mul_bps(gross, fee_bps);
         Self::pay(env, job, &fee_recipient, fee);
         Self::pay(env, job, &job.freelancer, gross - fee);
     }
+}
+
+// Divide first to avoid overflowing i128 for valid token amounts.
+fn mul_bps(amount: i128, bps: u32) -> i128 {
+    let rate = bps as i128;
+    (amount / BPS) * rate + (amount % BPS) * rate / BPS
 }
 
 fn is_terminal(s: MilestoneStatus) -> bool {
