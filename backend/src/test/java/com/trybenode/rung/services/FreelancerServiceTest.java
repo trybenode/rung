@@ -21,19 +21,19 @@ class FreelancerServiceTest {
     @BeforeEach
     void setUp() {
         repository = mock(FreelancerRepository.class);
-        service = new FreelancerService(repository);
+        service = new FreelancerService(repository, mock(org.springframework.jdbc.core.JdbcTemplate.class));
     }
 
     @Test
     void testGetFreelancerProfile() {
-        String address = "G" + "A".repeat(55);
+        String address = org.stellar.sdk.KeyPair.random().getAccountId();
 
         FreelancerProfile profile = new FreelancerProfile(address);
 
         when(repository.findById(address))
                 .thenReturn(Optional.of(profile));
 
-        FreelancerResponse result = service.getFreelancer(address);
+        FreelancerResponse result = service.getFreelancerProfile(address);
 
         assertEquals("New", result.tier());
         assertFalse(result.verified());
@@ -44,16 +44,45 @@ class FreelancerServiceTest {
 
     @Test
     void shouldReturn404WhenFreelancerDoesNotExist() {
-        String address = "G" + "A".repeat(55);
+        String address = org.stellar.sdk.KeyPair.random().getAccountId();
 
         when(repository.findById(address))
                 .thenReturn(Optional.empty());
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
-                () -> service.getFreelancer(address));
+                () -> service.getFreelancerProfile(address));
 
         assertEquals(404,
                 exception.getStatusCode().value());
+    }
+
+    @Test
+    void newProfileMustStartUnverified() {
+        String address = org.stellar.sdk.KeyPair.random().getAccountId();
+
+        when(repository.findById(address))
+                .thenReturn(Optional.empty());
+
+        when(repository.save(any(FreelancerProfile.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        FreelancerResponse response = service.createMyProfile(address);
+
+        assertFalse(response.verified());
+        assertEquals("New", response.tier());
+        assertEquals(0, response.completedJobs());
+
+        verify(repository).save(any(FreelancerProfile.class));
+    }
+
+    @Test 
+    void invalidAuthenticatedSubjectIsRejected(){
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.createMyProfile("invalid-address, unverified-user@example.com")
+        );
+
+     verifyNoInteractions(repository); 
     }
 }
