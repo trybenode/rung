@@ -1,36 +1,29 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# Rung web app
 
-## Getting Started
+Next.js testnet interface for clients, freelancers, dispute reviewers, and identity
+reviewers. The contract is authoritative for escrow state. Backend metadata and
+AI recommendations are supplemental; an authorized human decides each dispute.
 
-First, run the development server:
+## Run locally
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. Install Node.js 22.22.2–22.x, 24.15.0–24.x, or 26+ and run `npm ci`.
+2. Copy `.env.example` to `.env.local`. Set the public testnet contract and token
+   IDs, public arbiter address, RPC URL, and backend URL. Never put secrets here.
+3. Start PostgreSQL, the backend and, for AI analysis, the separate Python agent.
+4. Run `npm run dev`, open `http://localhost:3000`, and connect a funded Freighter
+   account configured for testnet.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The browser keeps the backend access token in memory. Reconnect after refreshing or
+changing accounts. Amounts are token base units; windows are seconds. A wallet
+transaction is shown as confirmed only after Stellar RPC returns `SUCCESS`. If its
+outcome is unknown, inspect the displayed transaction hash before retrying.
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+Job creation and metadata storage are separate operations. If funding succeeds but
+metadata storage fails, retry it in the creation screen; after a refresh, open the
+job ID and use **Restore job metadata**. Only the on-chain client can store it.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`npm run lint`, `npm run build`, and `npm test` check the frontend; `npm test`
+includes both utility and simulated React interaction tests. Wallet and live-chain interaction still require a configured deployment.
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Use HTTPS for non-local backend and Stellar RPC URLs. Tokens remain in browser memory.
+The backend allows configured frontend origins to use GET, POST, PUT and DELETE.
