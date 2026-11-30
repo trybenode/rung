@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   address as scAddress,
   amounts,
@@ -12,9 +12,18 @@ import {
   terms,
 } from "../lib/stellar";
 import { apiUrl, request, post } from "../lib/api.mjs";
+import { durationInput, durationSeconds, formatDuration } from "../lib/duration.mjs";
 
 const TOKEN = process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID || "";
 const ARBITER = process.env.NEXT_PUBLIC_ARBITER_ADDRESS || "";
+const TIME_GATED_ACTIONS = new Set([
+  "claim_after_window",
+  "raise_dispute",
+  "add_evidence",
+  "arbiter_timeout",
+  "reclaim_inactive",
+]);
+const TERMINAL_MILESTONE_STATUSES = new Set(["Released", "Refunded", "Split"]);
 
 // Claims control presentation only; the backend independently enforces every permission.
 const scopesIn = (token) => {
@@ -32,6 +41,111 @@ const positive = (value, label) => {
     throw new Error(`${label} must be a positive whole number in base units.`);
   return value;
 };
+const decisionStatusLabel = (status) =>
+  ({
+    RECORDED_NOT_SUBMITTED: "Recorded, awaiting submission",
+    PREPARING: "Preparing settlement",
+    PREPARED: "Prepared, awaiting submission",
+    PENDING: "Submitted, awaiting confirmation",
+    UNKNOWN: "Submission outcome unknown; status check required",
+    CONFIRMED: "Confirmed on chain",
+    FAILED: "Settlement failed",
+  })[status] || status;
+
+const discoveryStatus = (state) => ({
+  UNINITIALIZED: "Job discovery has not started yet. Open a job by ID while the index is being set up.",
+  CATCHING_UP: "Job discovery is syncing. Some jobs may not appear yet; you can open a job by ID.",
+  GAP: "Job discovery has incomplete history. Some jobs may be missing; open a job by ID.",
+  CURRENT: "Job discovery is up to date with its most recent sync.",
+})[state] || "Job discovery status is unavailable. You can open a job by ID.";
+
+function RecommendationCard({ recommendation, evidence }) {
+  const labels = {
+    toFreelancer: "Release to freelancer",
+    toClient: "Return to client",
+    split: "Split the funds",
+  };
+  const confidence = Math.round(recommendation.confidence * 100);
+  const cited = recommendation.citedEvidence || [];
+  const flags = recommendation.flags || [];
+  const split = recommendation.splitBpsToFreelancer;
+  return (
+    <section className="recommendation" aria-labelledby="recommendation-title">
+      <div className="recommendation-header">
+        <div>
+          <span className="recommendation-kicker">AGENT RECOMMENDATION</span>
+          <h3 id="recommendation-title">{labels[recommendation.recommendation] || "Recommendation"}</h3>
+          <p>Advisory only · A human reviewer makes the final decision</p>
+        </div>
+        <div className="recommendation-confidence">
+          <strong>{confidence}%</strong>
+          <span>model confidence</span>
+        </div>
+      </div>
+      {recommendation.recommendation === "split" && split != null && (
+        <div className="recommendation-split">
+          <span>Freelancer <strong>{split / 100}%</strong></span>
+          <span>Client <strong>{(10000 - split) / 100}%</strong></span>
+        </div>
+      )}
+      <div className="recommendation-body">
+        <div className="recommendation-reasoning">
+          <h4>Reasoning</h4>
+          <p>{recommendation.reasoning}</p>
+        </div>
+        <div className="recommendation-details">
+          <div>
+            <h4>Cited evidence <span>{cited.length}</span></h4>
+            {cited.length ? <ul>{cited.map((hash, i) => {
+              const position = evidence.findIndex((item) => item.hash === hash);
+              return <li key={`${hash}-${i}`}><span>{position >= 0 ? `Evidence ${position + 1}` : "Evidence"}</span><code title={hash}>{short(hash)}</code></li>;
+            })}</ul> : <p>No evidence cited.</p>}
+          </div>
+          <div>
+            <h4>Review notes <span>{flags.length}</span></h4>
+            {flags.length ? <ul className="recommendation-flags">{flags.map((flag, i) => <li key={`${flag}-${i}`}>{flag}</li>)}</ul> : <p>No issues flagged.</p>}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DurationField({ name, label, description, value, onChange, unit, onUnitChange, defaultValue }) {
+  return (
+    <div className="duration-field">
+      <label htmlFor={`duration-${name}`}>{label}</label>
+      <div className="duration-input">
+        <input id={`duration-${name}`} name={name} type="number" min="1" step="1" required
+          {...(onChange ? { value, onChange } : { defaultValue })} />
+        <select name={`${name}Unit`} aria-label={`${label} unit`}
+          {...(onUnitChange ? { value: unit, onChange: onUnitChange } : { defaultValue: "days" })}>
+          <option value="days">Days</option>
+          <option value="hours">Hours</option>
+          <option value="minutes">Minutes</option>
+          <option value="seconds">Seconds</option>
+        </select>
+      </div>
+      <small>{description}</small>
+    </div>
+  );
+}
+
+function WindowSummary({ terms }) {
+  if (!terms) return null;
+  return (
+    <div className="window-summary" aria-label="Agreement time windows">
+      {[
+        ["Review", terms.reviewWindow],
+        ["Evidence", terms.disputeWindow],
+        ["Arbiter", terms.arbiterWindow],
+        ["Inactivity", terms.inactivityWindow],
+      ].map(([label, duration]) => (
+        <div key={label}><span>{label} window</span><strong>{formatDuration(duration)}</strong></div>
+      ))}
+    </div>
+  );
+}
 
 export default function Home() {
   const [wallet, setWallet] = useState("");
@@ -42,12 +156,14 @@ export default function Home() {
   const [error, setError] = useState("");
   const [jobId, setJobId] = useState("");
   const [job, setJob] = useState(null);
+  const [arbiterDecisions, setArbiterDecisions] = useState({});
   const [myJobs, setMyJobs] = useState(null);
   const [metadata, setMetadata] = useState(null);
   const [evidence, setEvidence] = useState({});
   const [queue, setQueue] = useState(null);
   const [detail, setDetail] = useState(null);
   const [decision, setDecision] = useState(null);
+  const [decisionError, setDecisionError] = useState("");
   const [settlement, setSettlement] = useState(null);
   const [identity, setIdentity] = useState(null);
   const [identityCase, setIdentityCase] = useState("");
@@ -57,7 +173,9 @@ export default function Home() {
   const [profile, setProfile] = useState(null);
   const [reputation, setReputation] = useState(null);
   const [freelancerAddress, setFreelancerAddress] = useState("");
-  const [reviewWindow, setReviewWindow] = useState("604800");
+  const [reviewWindow, setReviewWindow] = useState("7");
+  const [reviewUnit, setReviewUnit] = useState("days");
+  const createForm = useRef(null);
   const [tierHint, setTierHint] = useState("");
   const scopes = scopesIn(token);
   const canReview = scopes.includes("rung.arbiter");
@@ -107,6 +225,7 @@ export default function Home() {
     setWallet("");
     setToken("");
     setJob(null);
+    setArbiterDecisions({});
     setMyJobs(null);
     setMetadata(null);
     setDetail(null);
@@ -115,6 +234,7 @@ export default function Home() {
     setIdentityDetail(null);
     setQueue(null);
     setDecision(null);
+    setDecisionError("");
     setSettlement(null);
     setPendingMetadata(null);
     setProfile(null);
@@ -127,8 +247,15 @@ export default function Home() {
     const chain = await request(`/jobs/${value}/chain`, token);
     setJob(chain);
     setJobId(String(value));
+    if (wallet === chain.client || wallet === chain.freelancer) {
+      const decisions = await request(`/jobs/${value}/decisions`, token);
+      setArbiterDecisions(Object.fromEntries(decisions.map((item) => [item.milestoneIndex, item])));
+    } else {
+      setArbiterDecisions({});
+    }
     setDetail(null);
     setDecision(null);
+    setDecisionError("");
     setSettlement(null);
     try {
       setMetadata(await request(`/jobs/${value}`, token));
@@ -162,16 +289,10 @@ export default function Home() {
     if (!rows.length || rows.length > 100)
       throw new Error("Add between 1 and 100 milestones.");
     const contractTerms = {
-      review_window: positive(String(data.get("review")), "Review window"),
-      dispute_window: positive(String(data.get("dispute")), "Evidence window"),
-      arbiter_window: positive(
-        String(data.get("arbiterWindow")),
-        "Arbiter window",
-      ),
-      inactivity_window: positive(
-        String(data.get("inactivity")),
-        "Inactivity window",
-      ),
+      review_window: durationSeconds(data.get("review"), data.get("reviewUnit"), "Review window"),
+      dispute_window: durationSeconds(data.get("dispute"), data.get("disputeUnit"), "Evidence window"),
+      arbiter_window: durationSeconds(data.get("arbiterWindow"), data.get("arbiterWindowUnit"), "Arbiter window"),
+      inactivity_window: durationSeconds(data.get("inactivity"), data.get("inactivityUnit"), "Inactivity window"),
       arbiter_fee: String(data.get("fee")),
     };
     if (
@@ -213,6 +334,7 @@ export default function Home() {
     setJobId(String(result.value));
     await request("/jobs", token, post(saved));
     setPendingMetadata(null);
+    resetCreateForm();
     await loadJob(String(result.value));
     setMessage(`Job ${result.value} funded and metadata saved.`);
   }
@@ -247,10 +369,27 @@ export default function Home() {
   async function saveMetadata() {
     await request("/jobs", token, post(pendingMetadata));
     setPendingMetadata(null);
+    resetCreateForm();
     await loadJob(String(pendingMetadata.onChainJobId));
     setMessage("Job metadata saved.");
   }
+  function resetCreateForm() {
+    createForm.current?.reset();
+    setFreelancerAddress("");
+    setReviewWindow("7");
+    setReviewUnit("days");
+    setTierHint("");
+  }
+  async function checkTimedAction(method, index) {
+    if (!TIME_GATED_ACTIONS.has(method)) return;
+    await request(
+      `/jobs/${jobId}/action-check`,
+      token,
+      post(index === null ? { action: method } : { action: method, index }),
+    );
+  }
   async function action(method, index, extra = []) {
+    await checkTimedAction(method, index);
     const args = [
       scId(jobId),
       ...(index === null ? [] : [scId(index)]),
@@ -274,7 +413,9 @@ export default function Home() {
   }
   async function evidenceAction(event, index, method) {
     event.preventDefault();
-    const file = new FormData(event.currentTarget).get("file");
+    const form = event.currentTarget;
+    const file = new FormData(form).get("file");
+    await checkTimedAction(method, index);
     const digest = await upload(index, file);
     setMessage(`Evidence uploaded: ${digest}. Awaiting wallet signature…`);
     await action(
@@ -284,6 +425,8 @@ export default function Home() {
         ? [scAddress(wallet), scHash(digest)]
         : [scHash(digest)],
     );
+    form.reset();
+    setEvidence((old) => { const next = { ...old }; delete next[index]; return next; });
   }
   async function statement(event, index) {
     event.preventDefault();
@@ -305,12 +448,14 @@ export default function Home() {
     setJobId(String(id));
     setDetail(await request(`/support/disputes/${id}/${index}`, token));
     setDecision(null);
+    setDecisionError("");
     setSettlement(null);
     setScreen("support");
   }
   async function decide(event) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const ruling = String(data.get("ruling"));
     const body = {
       ruling,
@@ -318,13 +463,21 @@ export default function Home() {
         ruling === "Split" ? Number(data.get("split")) : null,
       reason: String(data.get("reason")),
     };
-    setDecision(
-      await request(
+    setDecisionError("");
+    try {
+      setDecision(await request(
         `/support/disputes/${jobId}/${detail.chain.index}/decision`,
         token,
         post(body),
-      ),
-    );
+      ));
+    } catch (failure) {
+      if (failure.status !== 409) throw failure;
+      setDecisionError(failure.message === "Request failed (409)"
+        ? "The decision cannot be recorded yet. Refresh the dispute and check the evidence window or review status."
+        : failure.message);
+      return;
+    }
+    form.reset();
     setMessage("Human decision recorded. No funds have moved.");
   }
   async function submitDecision() {
@@ -339,7 +492,8 @@ export default function Home() {
   }
   async function identityProfile(event) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     await request("/identity/me/profile", token, {
       method: "PUT",
       body: JSON.stringify({
@@ -347,6 +501,7 @@ export default function Home() {
         dateOfBirth: data.get("birth"),
       }),
     });
+    form.reset();
     setMessage("Identity profile saved.");
   }
   async function identityDocument(event) {
@@ -394,7 +549,7 @@ export default function Home() {
             ["jobs", "Overview"],
             ["create", "Create a job"],
             ...(canReview || canAdmin ? [["support", "Dispute review"]] : []),
-            ["identity", "Identity"],
+            ...(process.env.NEXT_PUBLIC_SYNTHETIC_ONLY === "true" ? [] : [["identity", "Identity"]]),
           ].map(([key, label]) => (
             <button
               key={key}
@@ -440,6 +595,11 @@ export default function Home() {
           </div>
         </header>
         <div className="content">
+          {process.env.NEXT_PUBLIC_SYNTHETIC_ONLY === "true" && (
+            <div className="notice" role="note">
+              Public testnet demo: use test wallets and synthetic evidence only. Do not upload real personal or business documents.
+            </div>
+          )}
           {error && (
             <div role="alert" className="notice error">
               {error}
@@ -545,8 +705,7 @@ export default function Home() {
                   <div>
                     <h3>Your indexed jobs</h3>
                     <p>
-                      Discovery may lag behind the contract. You can always open
-                      a job by ID.
+                      Find jobs for your connected wallet, or open a job by ID.
                     </p>
                   </div>
                   <button
@@ -561,7 +720,9 @@ export default function Home() {
                 </div>
                 {myJobs && (
                   <>
-                    <p className="muted">Index: {myJobs.indexState}</p>
+                    <p className={myJobs.indexState === "CURRENT" ? "muted" : "discovery-status"} role="status">
+                      {discoveryStatus(myJobs.indexState)}
+                    </p>
                     {myJobs.items.length ? (
                       myJobs.items.map((item) => (
                         <button
@@ -577,7 +738,9 @@ export default function Home() {
                         </button>
                       ))
                     ) : (
-                      <p>No jobs found on this page.</p>
+                      <p>{myJobs.indexState === "CURRENT"
+                        ? "No jobs found on this page."
+                        : "No jobs are listed on this page yet."}</p>
                     )}
                     {myJobs.nextJobId !== null && (
                       <button
@@ -691,12 +854,26 @@ export default function Home() {
                       <span className="eyebrow">PROJECT PROGRESS</span>
                       <h2>Milestones</h2>
                     </div>
-                    <span className="muted">
-                      Review window: {job.terms.reviewWindow}s
-                    </span>
                   </div>
+                  <WindowSummary terms={job.terms} />
                   {job.milestones.map((m, index) => (
                     <article className="card milestone" key={index}>
+                      {arbiterDecisions[index] && (
+                        <section className="notice">
+                          <h3>Arbiter decision</h3>
+                          <p>
+                            <strong>Ruling:</strong> {arbiterDecisions[index].ruling}
+                            {typeof arbiterDecisions[index].splitBpsToFreelancer === "number" &&
+                              ` (${arbiterDecisions[index].splitBpsToFreelancer / 100}% to freelancer)`}
+                          </p>
+                          <p>
+                            <strong>Reasoning:</strong> {arbiterDecisions[index].reason}
+                          </p>
+                          <small>
+                            {decisionStatusLabel(arbiterDecisions[index].settlementStatus)}
+                          </small>
+                        </section>
+                      )}
                       <div className="milestone-top">
                         <div className="number">
                           {String(index + 1).padStart(2, "0")}
@@ -801,9 +978,25 @@ export default function Home() {
                           </>
                         )}
                       </div>
+                      {m.status === "Pending" &&
+                        wallet === job.freelancer &&
+                        job.status === "Active" &&
+                        index > 0 &&
+                        !TERMINAL_MILESTONE_STATUSES.has(
+                          job.milestones[index - 1].status,
+                        ) && (
+                          <p className="muted">
+                            Settle milestone {index} before submitting milestone{" "}
+                            {index + 1}.
+                          </p>
+                        )}
                       {((m.status === "Pending" &&
                         wallet === job.freelancer &&
-                        job.status === "Active") ||
+                        job.status === "Active" &&
+                        (index === 0 ||
+                          TERMINAL_MILESTONE_STATUSES.has(
+                            job.milestones[index - 1].status,
+                          ))) ||
                         (m.status === "Submitted" && wallet === job.client) ||
                         (m.status === "Disputed" &&
                           [job.client, job.freelancer].includes(wallet))) && (
@@ -904,10 +1097,10 @@ export default function Home() {
               <span className="eyebrow">STEP 01 / DEFINE THE AGREEMENT</span>
               <h2>Set the terms together.</h2>
               <p>
-                The full amount is funded on-chain when you create the job. All
-                amounts are in token base units and all windows are in seconds.
+                The full amount is funded on-chain when you create the job.
+                Amounts are in token base units. Choose a duration for each window.
               </p>
-              <form onSubmit={(e) => run(() => createJob(e))}>
+              <form ref={createForm} onSubmit={(e) => run(() => createJob(e))}>
                 <div className="grid">
                   <label>
                     Job title
@@ -931,9 +1124,12 @@ export default function Home() {
                             `/freelancers/${freelancerAddress}`,
                             null,
                           );
-                          setReviewWindow(String(result.reviewWindowSecs));
+                          const suggested = durationInput(result.reviewWindowSecs);
+                          if (!suggested) throw new Error("A suggested review window is not available for this freelancer.");
+                          setReviewWindow(suggested.value);
+                          setReviewUnit(suggested.unit);
                           setTierHint(
-                            `${result.tier} tier suggests ${result.reviewWindowSecs} seconds${result.verified ? " (manual verification)" : ""}.`,
+                            `${result.tier} tier suggests ${formatDuration(result.reviewWindowSecs)}${result.verified ? " (manual verification)" : ""}.`,
                           );
                         })
                       }
@@ -977,47 +1173,10 @@ export default function Home() {
                   />
                 </label>
                 <div className="grid four">
-                  <label>
-                    Review window
-                    <input
-                      name="review"
-                      type="number"
-                      min="1"
-                      value={reviewWindow}
-                      onChange={(e) => setReviewWindow(e.target.value)}
-                      required
-                    />
-                  </label>
-                  <label>
-                    Evidence window
-                    <input
-                      name="dispute"
-                      type="number"
-                      min="1"
-                      defaultValue="86400"
-                      required
-                    />
-                  </label>
-                  <label>
-                    Arbiter window
-                    <input
-                      name="arbiterWindow"
-                      type="number"
-                      min="1"
-                      defaultValue="86400"
-                      required
-                    />
-                  </label>
-                  <label>
-                    Inactivity window
-                    <input
-                      name="inactivity"
-                      type="number"
-                      min="1"
-                      defaultValue="604800"
-                      required
-                    />
-                  </label>
+                  <DurationField name="review" label="Review window" description="Time to review a submission." value={reviewWindow} onChange={(e) => setReviewWindow(e.target.value)} unit={reviewUnit} onUnitChange={(e) => setReviewUnit(e.target.value)} />
+                  <DurationField name="dispute" label="Evidence window" description="Time to add dispute evidence." defaultValue="1" />
+                  <DurationField name="arbiterWindow" label="Arbiter window" description="Time for the arbiter to resolve a dispute." defaultValue="1" />
+                  <DurationField name="inactivity" label="Inactivity window" description="Time before inactive funds can be reclaimed." defaultValue="7" />
                 </div>
                 <label>
                   Arbiter fee in base units
@@ -1182,6 +1341,7 @@ export default function Home() {
                   </span>
                   <h2>{detail.metadata.milestoneTitle}</h2>
                   <p>{detail.metadata.acceptanceCriteria}</p>
+                  <WindowSummary terms={detail.chain.terms} />
                   <div className="grid">
                     <div>
                       <h3>Statements</h3>
@@ -1275,6 +1435,7 @@ export default function Home() {
                             post({}),
                           );
                           setDecision(null);
+                          setDecisionError("");
                           setMessage("Review unsealed.");
                         })
                       }
@@ -1284,7 +1445,7 @@ export default function Home() {
                     <span className="muted">{detail.recommendationStatus}</span>
                   </div>
                   {detail.recommendation && (
-                    <pre>{JSON.stringify(detail.recommendation, null, 2)}</pre>
+                    <RecommendationCard recommendation={detail.recommendation} evidence={detail.evidence} />
                   )}
                   <form onSubmit={(e) => run(() => decide(e))}>
                     <h3>Record a human decision</h3>
@@ -1310,6 +1471,7 @@ export default function Home() {
                       Reason
                       <textarea name="reason" required maxLength={4000} />
                     </label>
+                    {decisionError && <div className="notice error" role="alert">{decisionError}</div>}
                     <button disabled={busy}>Record decision</button>
                   </form>
                   {decision && (

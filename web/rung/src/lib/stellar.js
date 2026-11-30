@@ -20,6 +20,24 @@ async function withTimeout(action, ms, message) {
     ]);
   } finally { clearTimeout(timer); }
 }
+function contractWindowMessage(method, error) {
+  const code = String(error?.message || error).match(/Error\(Contract,\s*#(9|10)\)/)?.[1];
+  if (code === '9') {
+    return {
+      claim_after_window: 'The review period is still open. Auto-release is available after it ends.',
+      resolve_dispute: 'The evidence window is still open. The arbiter can submit a decision after it ends.',
+      arbiter_timeout: 'The arbiter decision window is still open. The fallback split is available after it ends.',
+      reclaim_inactive: 'The inactivity period has not elapsed. Reclaim is available after it ends.',
+    }[method] || 'This action is not available until its time window has ended.';
+  }
+  if (code === '10') {
+    return {
+      raise_dispute: 'The review period has ended, so a dispute can no longer be opened.',
+      add_evidence: 'The evidence window has ended, so no more evidence can be added.',
+    }[method] || 'This action is no longer available because its time window has ended.';
+  }
+  return null;
+}
 export async function checkWallet(expectedAddress) {
   const available = walletError(await withTimeout(isConnected, 5000, 'Freighter did not respond. Install or enable the extension, then refresh the page.'));
   if (!available.isConnected) throw new Error('Freighter was not detected. Install or enable the browser extension, then refresh the page.');
@@ -49,7 +67,14 @@ export async function invoke(wallet, method, args, onStatus = () => {}) {
   const account = await server.getAccount(wallet);
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK }).addOperation(new Contract(contractId).call(method, ...args)).setTimeout(120).build();
   onStatus('Preparing transaction…');
-  const prepared = await server.prepareTransaction(tx);
+  let prepared;
+  try {
+    prepared = await server.prepareTransaction(tx);
+  } catch (error) {
+    const message = contractWindowMessage(method, error);
+    if (message) throw new Error(message, { cause: error });
+    throw error;
+  }
   const signed = walletError(await signTransaction(prepared.toXDR(), { address: wallet, networkPassphrase: NETWORK }));
   if (!signed.signedTxXdr || signed.signerAddress !== wallet) throw new Error('Wallet did not sign as the connected account.');
   const signedTx = TransactionBuilder.fromXDR(signed.signedTxXdr, NETWORK);
