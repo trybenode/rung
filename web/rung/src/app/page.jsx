@@ -2,6 +2,8 @@
 
 import { useRef, useState } from "react";
 import PublicIntro from "../components/PublicIntro";
+import { ActionReview } from "../components/ActionReview";
+import IdentityReview from "../components/IdentityReview";
 import { CaseRecords, RecommendationCard } from "../components/CaseReview";
 import { DurationField, WindowSummary } from "../components/TimeWindows";
 import {
@@ -350,8 +352,13 @@ export default function Home() {
       ...extra,
     ];
     const result = await invoke(wallet, method, args, setMessage);
-    await loadJob();
-    setMessage(`Confirmed ${method}: ${result.hash}`);
+    try {
+      await loadJob();
+      setMessage(`Transaction confirmed: ${result.hash}. Contract state refreshed.`);
+    } catch {
+      setJob(null);
+      setMessage(`Transaction confirmed: ${result.hash}. The job could not be refreshed; open it again to check the current state.`);
+    }
   }
   async function upload(index, file) {
     if (!file || !file.size) throw new Error("Choose an evidence file first.");
@@ -435,14 +442,13 @@ export default function Home() {
     setMessage("Human decision recorded. No funds have moved.");
   }
   async function submitDecision() {
-    setSettlement(
-      await request(
-        `/support/disputes/${jobId}/${detail.chain.index}/rule`,
-        token,
-        post({ decisionId: decision.id }),
-      ),
+    const result = await request(
+      `/support/disputes/${jobId}/${detail.chain.index}/rule`,
+      token,
+      post({ decisionId: decision.id }),
     );
-    setMessage("Settlement submitted for confirmation.");
+    setSettlement(result);
+    setMessage(`Settlement status: ${decisionStatusLabel(result.state) || "Unavailable"}.`);
   }
   async function identityProfile(event) {
     event.preventDefault();
@@ -794,7 +800,7 @@ export default function Home() {
                   </div>
                   <WindowSummary terms={job.terms} />
                   {job.milestones.map((m, index) => (
-                    <article className="card milestone" key={index}>
+                    <article className="card milestone" key={`${job.id}-${index}`}>
                       {arbiterDecisions[index] && (
                         <section className="notice">
                           <h3>Arbiter decision</h3>
@@ -832,86 +838,39 @@ export default function Home() {
                         </div>
                       </div>
                       <div className="actions">
-                        {wallet === job.client &&
-                          job.status === "AwaitingAcceptance" &&
-                          index === 0 && (
-                            <button
-                              className="secondary"
-                              disabled={busy}
-                              onClick={() =>
-                                run(() => action("cancel_before_start", null))
-                              }
-                            >
-                              Cancel & refund
-                            </button>
-                          )}
-                        {wallet === job.freelancer &&
-                          job.status === "AwaitingAcceptance" &&
-                          index === 0 && (
-                            <button
-                              disabled={busy}
-                              onClick={() =>
-                                run(() => action("accept_job", null))
-                              }
-                            >
-                              Accept job
-                            </button>
-                          )}
-                        {wallet === job.client &&
-                          job.status === "Active" &&
-                          index === 0 && (
-                            <button
-                              className="secondary"
-                              disabled={busy}
-                              onClick={() =>
-                                run(() => action("reclaim_inactive", null))
-                              }
-                            >
-                              Reclaim if inactive
-                            </button>
-                          )}
+                        {wallet === job.client && job.status === "AwaitingAcceptance" && index === 0 && (
+                          <ActionReview label="Cancel & refund" secondary busy={busy}
+                            description="Request cancellation before the freelancer accepts."
+                            amount={jobToken ? `${formatTokenAmount(job.total, jobToken.decimals)} ${jobToken.symbol}` : `${job.total} token base units`}
+                            onConfirm={() => run(() => action("cancel_before_start", null))} />
+                        )}
+                        {wallet === job.freelancer && job.status === "AwaitingAcceptance" && index === 0 && (
+                          <button disabled={busy} onClick={() => run(() => action("accept_job", null))}>Accept job</button>
+                        )}
+                        {wallet === job.client && job.status === "Active" && index === 0 && (
+                          <ActionReview label="Reclaim if inactive" secondary busy={busy}
+                            description="Request a reclaim under the agreement's inactivity terms."
+                            onConfirm={() => run(() => action("reclaim_inactive", null))} />
+                        )}
                         {m.status === "Submitted" && wallet === job.client && (
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              run(() => action("approve_milestone", index))
-                            }
-                          >
-                            Approve & release
-                          </button>
+                          <ActionReview label="Approve & release" busy={busy}
+                            description="Approve this submitted milestone and request release to the freelancer."
+                            amount={jobToken ? `${formatTokenAmount(m.amount, jobToken.decimals)} ${jobToken.symbol}` : `${m.amount} token base units`}
+                            onConfirm={() => run(() => action("approve_milestone", index))} />
                         )}
                         {m.status === "Submitted" && (
-                          <button
-                            className="secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              run(() => action("claim_after_window", index))
-                            }
-                          >
-                            Claim after window
-                          </button>
+                          <ActionReview label="Claim after window" secondary busy={busy}
+                            description="Request settlement after the review window ends."
+                            amount={jobToken ? `${formatTokenAmount(m.amount, jobToken.decimals)} ${jobToken.symbol}` : `${m.amount} token base units`}
+                            onConfirm={() => run(() => action("claim_after_window", index))} />
                         )}
                         {m.status === "Disputed" && (
                           <>
-                            <button
-                              className="secondary"
-                              disabled={busy}
-                              onClick={() =>
-                                run(() => action("arbiter_timeout", index))
-                              }
-                            >
-                              Claim arbiter timeout
-                            </button>
-                            {canReview && (
-                              <button
-                                className="secondary"
-                                onClick={() =>
-                                  run(() => loadDetail(jobId, index))
-                                }
-                              >
-                                Reviewer detail
-                              </button>
-                            )}
+                            <ActionReview label="Claim arbiter timeout" secondary busy={busy}
+                              description="Request the contract's timeout outcome if the arbiter window has elapsed."
+                              amount={jobToken ? `${formatTokenAmount(m.amount, jobToken.decimals)} ${jobToken.symbol}` : `${m.amount} token base units`}
+                              onConfirm={() => run(() => action("arbiter_timeout", index))} />
+                            {canReview && <button className="secondary" disabled={busy} onClick={() => run(() => loadDetail(jobId, index))}>Reviewer detail</button>}
                           </>
                         )}
                       </div>
@@ -1406,13 +1365,14 @@ export default function Home() {
                   </form>
                   {decision && (
                     <div className="notice">
-                      Decision {decision.id} recorded.{" "}
-                      <button
-                        disabled={busy}
-                        onClick={() => run(submitDecision)}
-                      >
-                        Submit settlement
-                      </button>
+                      <p>Decision {decision.id} recorded. No funds have moved from recording it.</p>
+                      <p>Ruling: {({ ToFreelancer: "Release to freelancer", ToClient: "Return to client", Split: "Split the funds" })[decision.ruling] || decision.ruling || "Unavailable"}
+                        {typeof decision.splitBpsToFreelancer === "number" && ` · ${decision.splitBpsToFreelancer / 100}% to freelancer`}</p>
+                      <ActionReview label="Submit settlement" busy={busy}
+                        description="Submit the recorded human decision for settlement."
+                        nextStep="The configured service will submit the decision. Submission is not confirmation; check settlement status for the outcome."
+                        confirmationLabel="Confirm settlement submission"
+                        onConfirm={() => run(submitDecision)} />
                     </div>
                   )}
                   {settlement && (
@@ -1616,10 +1576,7 @@ export default function Home() {
                   ))}
                   {identityDetail && (
                     <>
-                      <pre>{JSON.stringify(identityDetail, null, 2)}</pre>
-                      <p>
-                        Compare the source document before making a decision.
-                      </p>
+                      <IdentityReview detail={identityDetail} />
                       <button
                         className="secondary"
                         onClick={() =>
