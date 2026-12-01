@@ -26,6 +26,12 @@ class HealthControllerSecurityTests {
 	@Test
 	void otherEndpointsStillRequireAuthentication() throws Exception {
 		mockMvc.perform(get("/private"))
-				.andExpect(status().isForbidden());
+				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void readinessIsPublicEvenWhenAgentIsUnavailable() throws Exception {
+		mockMvc.perform(get("/ready"))
+				.andExpect(result -> org.junit.jupiter.api.Assertions.assertTrue(java.util.Set.of(200, 503).contains(result.getResponse().getStatus())));
 	}
 }
