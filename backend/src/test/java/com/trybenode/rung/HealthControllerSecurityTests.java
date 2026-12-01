@@ -26,6 +26,6 @@ class HealthControllerSecurityTests {
 	@Test
 	void otherEndpointsStillRequireAuthentication() throws Exception {
 		mockMvc.perform(get("/private"))
-				.andExpect(status().isForbidden());
+				.andExpect(status().isUnauthorized());
 	}
 }
