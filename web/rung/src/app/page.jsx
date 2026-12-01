@@ -13,6 +13,7 @@ import {
 } from "../lib/stellar";
 import { apiUrl, request, post } from "../lib/api.mjs";
 import { durationInput, durationSeconds, formatDuration } from "../lib/duration.mjs";
+import { APPROVED_TOKENS, configuredToken, validArbiter, parseTokenAmount, formatTokenAmount, sumTokenAmounts } from "../lib/tokens.mjs";
 
 const TOKEN = process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID || "";
 const ARBITER = process.env.NEXT_PUBLIC_ARBITER_ADDRESS || "";
@@ -36,11 +37,6 @@ const scopesIn = (token) => {
 };
 const short = (value) =>
   value ? `${value.slice(0, 6)}…${value.slice(-6)}` : "—";
-const positive = (value, label) => {
-  if (!/^\d+$/.test(value) || BigInt(value) <= 0n)
-    throw new Error(`${label} must be a positive whole number in base units.`);
-  return value;
-};
 const decisionStatusLabel = (status) =>
   ({
     RECORDED_NOT_SUBMITTED: "Recorded, awaiting submission",
@@ -173,6 +169,9 @@ export default function Home() {
   const [profile, setProfile] = useState(null);
   const [reputation, setReputation] = useState(null);
   const [freelancerAddress, setFreelancerAddress] = useState("");
+  const [selectedToken, setSelectedToken] = useState(TOKEN);
+  const [tokenSearch, setTokenSearch] = useState("");
+  const [milestoneInput, setMilestoneInput] = useState("");
   const [reviewWindow, setReviewWindow] = useState("7");
   const [reviewUnit, setReviewUnit] = useState("days");
   const createForm = useRef(null);
@@ -268,6 +267,12 @@ export default function Home() {
   async function createJob(event) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    const approvedDefault = configuredToken(TOKEN);
+    const paymentToken = APPROVED_TOKENS.find((item) => item.address === selectedToken && item.network === 'testnet');
+    if (!approvedDefault || !paymentToken || !validArbiter(ARBITER))
+      throw new Error('Payment or arbiter configuration is unavailable. Please contact support.');
+    if (wallet === ARBITER || String(data.get('freelancer')).trim() === ARBITER || String(data.get('freelancer')).trim() === wallet)
+      throw new Error('The client, freelancer, and arbiter must be different wallets.');
     const rows = String(data.get("milestones"))
       .split("\n")
       .map((line) => line.trim())
@@ -281,19 +286,20 @@ export default function Home() {
             "Each milestone needs amount | title | acceptance criteria.",
           );
         return {
-          amount: positive(amount, "Milestone amount"),
+          amount: parseTokenAmount(amount, paymentToken.decimals, "Milestone amount"),
           title,
           acceptanceCriteria: criteria.join("|"),
         };
       });
     if (!rows.length || rows.length > 100)
       throw new Error("Add between 1 and 100 milestones.");
+    sumTokenAmounts(rows.map((row) => row.amount));
     const contractTerms = {
       review_window: durationSeconds(data.get("review"), data.get("reviewUnit"), "Review window"),
       dispute_window: durationSeconds(data.get("dispute"), data.get("disputeUnit"), "Evidence window"),
       arbiter_window: durationSeconds(data.get("arbiterWindow"), data.get("arbiterWindowUnit"), "Arbiter window"),
       inactivity_window: durationSeconds(data.get("inactivity"), data.get("inactivityUnit"), "Inactivity window"),
-      arbiter_fee: String(data.get("fee")),
+      arbiter_fee: String(parseTokenAmount(data.get("fee"), paymentToken.decimals, "Arbiter fee", true)),
     };
     if (
       !/^\d+$/.test(contractTerms.arbiter_fee) ||
@@ -318,9 +324,9 @@ export default function Home() {
       [
         scAddress(wallet),
         scAddress(String(data.get("freelancer"))),
-        scAddress(String(data.get("arbiter"))),
-        scAddress(String(data.get("token"))),
-        amounts(rows.map((row) => row.amount)),
+        scAddress(ARBITER),
+        scAddress(paymentToken.address),
+        amounts(rows.map((row) => String(row.amount))),
         terms(contractTerms),
       ],
       setMessage,
@@ -376,6 +382,9 @@ export default function Home() {
   function resetCreateForm() {
     createForm.current?.reset();
     setFreelancerAddress("");
+    setSelectedToken(TOKEN);
+    setTokenSearch("");
+    setMilestoneInput("");
     setReviewWindow("7");
     setReviewUnit("days");
     setTierHint("");
@@ -531,6 +540,16 @@ export default function Home() {
     setIdentityDetail(null);
     setReviews(await request("/identity/reviews", token));
     setMessage("Identity review recorded.");
+  }
+
+  const activeToken = APPROVED_TOKENS.find((item) => item.address === selectedToken);
+  const jobToken = job && APPROVED_TOKENS.find((item) => item.address === job.token && item.network === 'testnet');
+  let draftTotal = null;
+  if (activeToken && milestoneInput.trim()) {
+    try {
+      const lines = milestoneInput.split('\n').map((line) => line.trim()).filter(Boolean);
+      draftTotal = formatTokenAmount(sumTokenAmounts(lines.map((line) => parseTokenAmount(line.split('|')[0].trim(), activeToken.decimals))), activeToken.decimals);
+    } catch { /* Incomplete draft; validation occurs on submission. */ }
   }
 
   return (
@@ -827,8 +846,8 @@ export default function Home() {
                   <div className="stats">
                     <div>
                       <small>JOB TOTAL</small>
-                      <strong>{job.total}</strong>
-                      <span>initial funding · token base units</span>
+                      <strong>{jobToken ? `${formatTokenAmount(job.total, jobToken.decimals)} ${jobToken.symbol}` : job.total}</strong>
+                      <span>{jobToken ? 'initial funding' : 'initial funding · token base units'}</span>
                     </div>
                     <div>
                       <small>CLIENT</small>
@@ -849,6 +868,7 @@ export default function Home() {
                       </span>
                     </div>
                   </div>
+                  <p className="muted">Payment token: {jobToken ? `${jobToken.name} (${jobToken.symbol})` : 'Unknown token'} · <code>{job.token || 'address unavailable'}</code> · Arbiter: <code>{job.arbiter}</code></p>
                   <div className="section-head">
                     <div>
                       <span className="eyebrow">PROJECT PROGRESS</span>
@@ -890,7 +910,7 @@ export default function Home() {
                           </p>
                         </div>
                         <div className="amount">
-                          <strong>{m.amount}</strong>
+                          <strong>{jobToken ? `${formatTokenAmount(m.amount, jobToken.decimals)} ${jobToken.symbol}` : `${m.amount} base units`}</strong>
                           <span className="pill">{m.status}</span>
                         </div>
                       </div>
@@ -1098,7 +1118,7 @@ export default function Home() {
               <h2>Set the terms together.</h2>
               <p>
                 The full amount is funded on-chain when you create the job.
-                Amounts are in token base units. Choose a duration for each window.
+                Enter amounts in the selected token. Choose a duration for each window.
               </p>
               <form ref={createForm} onSubmit={(e) => run(() => createJob(e))}>
                 <div className="grid">
@@ -1138,24 +1158,24 @@ export default function Home() {
                     </button>
                     {tierHint && <span className="muted"> {tierHint}</span>}
                   </label>
-                  <label>
-                    Arbiter wallet
-                    <input
-                      name="arbiter"
-                      defaultValue={ARBITER}
-                      required
-                      placeholder="G…"
-                    />
-                  </label>
-                  <label>
-                    Token contract
-                    <input
-                      name="token"
-                      defaultValue={TOKEN}
-                      required
-                      placeholder="C…"
-                    />
-                  </label>
+                </div>
+                <div className="token-picker">
+                  <label htmlFor="token-search">Search approved payment tokens</label>
+                  <input id="token-search" value={tokenSearch} onChange={(e) => {
+                    const query = e.target.value.toLowerCase().trim();
+                    setTokenSearch(e.target.value);
+                    if (!APPROVED_TOKENS.some((item) => item.address === selectedToken && `${item.name} ${item.symbol}`.toLowerCase().includes(query))) setSelectedToken('');
+                  }} placeholder="Search by name or symbol" />
+                  <label htmlFor="payment-token">Payment token</label>
+                  <select id="payment-token" value={APPROVED_TOKENS.some((item) => item.address === selectedToken && `${item.name} ${item.symbol}`.toLowerCase().includes(tokenSearch.toLowerCase().trim())) ? selectedToken : ''} onChange={(e) => setSelectedToken(e.target.value)}>
+                    <option value="" disabled>Select an approved token</option>
+                    {APPROVED_TOKENS.filter((item) => `${item.name} ${item.symbol}`.toLowerCase().includes(tokenSearch.toLowerCase().trim())).map((item) => (
+                      <option key={item.address} value={item.address}>{item.name} ({item.symbol}) · Stellar testnet · {short(item.address)}</option>
+                    ))}
+                  </select>
+                  {!APPROVED_TOKENS.some((item) => `${item.name} ${item.symbol}`.toLowerCase().includes(tokenSearch.toLowerCase().trim())) && <p>No approved tokens match your search.</p>}
+                  <p className="muted">Dispute review: Rung’s designated arbiter.</p>
+                  <details><summary>View agreement addresses</summary><p>Arbiter: <code>{ARBITER || 'Not configured'}</code><br />Token: <code>{activeToken?.address || 'Not configured'}</code></p></details>
                 </div>
                 <label>
                   Description
@@ -1169,9 +1189,12 @@ export default function Home() {
                   <textarea
                     name="milestones"
                     required
-                    placeholder="10000000 | First draft | Deliver the agreed draft"
+                    value={milestoneInput}
+                    onChange={(e) => setMilestoneInput(e.target.value)}
+                    placeholder="1.5 | First draft | Deliver the agreed draft"
                   />
                 </label>
+                {draftTotal !== null && <p>Milestone total: <strong>{draftTotal} {activeToken.symbol}</strong></p>}
                 <div className="grid four">
                   <DurationField name="review" label="Review window" description="Time to review a submission." value={reviewWindow} onChange={(e) => setReviewWindow(e.target.value)} unit={reviewUnit} onUnitChange={(e) => setReviewUnit(e.target.value)} />
                   <DurationField name="dispute" label="Evidence window" description="Time to add dispute evidence." defaultValue="1" />
@@ -1179,11 +1202,11 @@ export default function Home() {
                   <DurationField name="inactivity" label="Inactivity window" description="Time before inactive funds can be reclaimed." defaultValue="7" />
                 </div>
                 <label>
-                  Arbiter fee in base units
+                  Arbiter fee ({activeToken?.symbol || 'selected token'})
                   <input
                     name="fee"
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     defaultValue="0"
                     required
                   />
