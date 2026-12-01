@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import PublicIntro from "../components/PublicIntro";
+import { CaseRecords, RecommendationCard } from "../components/CaseReview";
 import { DurationField, WindowSummary } from "../components/TimeWindows";
 import {
   address as scAddress,
@@ -62,57 +63,6 @@ const discoveryStatus = (state) => ({
   CURRENT: "Job discovery is up to date with its most recent sync.",
 })[state] || "Job discovery status is unavailable. You can open a job by ID.";
 
-function RecommendationCard({ recommendation, evidence }) {
-  const labels = {
-    toFreelancer: "Release to freelancer",
-    toClient: "Return to client",
-    split: "Split the funds",
-  };
-  const confidence = Math.round(recommendation.confidence * 100);
-  const cited = recommendation.citedEvidence || [];
-  const flags = recommendation.flags || [];
-  const split = recommendation.splitBpsToFreelancer;
-  return (
-    <section className="recommendation" aria-labelledby="recommendation-title">
-      <div className="recommendation-header">
-        <div>
-          <span className="recommendation-kicker">AGENT RECOMMENDATION</span>
-          <h3 id="recommendation-title">{labels[recommendation.recommendation] || "Recommendation"}</h3>
-          <p>Advisory only · A human reviewer makes the final decision</p>
-        </div>
-        <div className="recommendation-confidence">
-          <strong>{confidence}%</strong>
-          <span>model confidence</span>
-        </div>
-      </div>
-      {recommendation.recommendation === "split" && split != null && (
-        <div className="recommendation-split">
-          <span>Freelancer <strong>{split / 100}%</strong></span>
-          <span>Client <strong>{(10000 - split) / 100}%</strong></span>
-        </div>
-      )}
-      <div className="recommendation-body">
-        <div className="recommendation-reasoning">
-          <h4>Reasoning</h4>
-          <p>{recommendation.reasoning}</p>
-        </div>
-        <div className="recommendation-details">
-          <div>
-            <h4>Cited evidence <span>{cited.length}</span></h4>
-            {cited.length ? <ul>{cited.map((hash, i) => {
-              const position = evidence.findIndex((item) => item.hash === hash);
-              return <li key={`${hash}-${i}`}><span>{position >= 0 ? `Evidence ${position + 1}` : "Evidence"}</span><code title={hash}>{short(hash)}</code></li>;
-            })}</ul> : <p>No evidence cited.</p>}
-          </div>
-          <div>
-            <h4>Review notes <span>{flags.length}</span></h4>
-            {flags.length ? <ul className="recommendation-flags">{flags.map((flag, i) => <li key={`${flag}-${i}`}>{flag}</li>)}</ul> : <p>No issues flagged.</p>}
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
 
 export default function Home() {
   const [wallet, setWallet] = useState("");
@@ -812,9 +762,9 @@ export default function Home() {
                   )}
                   <div className="stats">
                     <div>
-                      <small>JOB TOTAL</small>
+                      <small>INITIAL JOB FUNDING</small>
                       <strong>{jobToken ? `${formatTokenAmount(job.total, jobToken.decimals)} ${jobToken.symbol}` : job.total}</strong>
-                      <span>{jobToken ? 'initial funding' : 'initial funding · token base units'}</span>
+                      <span>{jobToken ? "Original amount, not a current balance" : "Original amount in token base units, not a current balance"}</span>
                     </div>
                     <div>
                       <small>CLIENT</small>
@@ -1353,51 +1303,21 @@ export default function Home() {
                   <h2>{detail.metadata.milestoneTitle}</h2>
                   <p>{detail.metadata.acceptanceCriteria}</p>
                   <WindowSummary terms={detail.chain.terms} />
-                  <div className="grid">
-                    <div>
-                      <h3>Statements</h3>
-                      {detail.statements.map((s) => (
-                        <p key={s.author}>
-                          <b>{short(s.author)}:</b> {s.text}
-                        </p>
-                      ))}
-                    </div>
-                    <div>
-                      <h3>Evidence</h3>
-                      {detail.evidence.map((item) => (
-                        <p key={item.id}>
-                          <code>{short(item.hash)}</code> ·{" "}
-                          {item.onChain ? "On chain" : "Not anchored"}{" "}
-                          <button
-                            className="text-button"
-                            onClick={() =>
-                              run(async () => {
-                                const response = await fetch(
-                                  apiUrl(item.downloadPath),
-                                  {
-                                    headers: {
-                                      Authorization: `Bearer ${token}`,
-                                    },
-                                  },
-                                );
-                                if (!response.ok)
-                                  throw new Error("Download unavailable.");
-                                const blob = await response.blob();
-                                const url = URL.createObjectURL(blob);
-                                const a = document.createElement("a");
-                                a.href = url;
-                                a.download = "evidence";
-                                a.click();
-                                URL.revokeObjectURL(url);
-                              })
-                            }
-                          >
-                            Download
-                          </button>
-                        </p>
-                      ))}
-                    </div>
-                  </div>
+                  <CaseRecords statements={detail.statements} evidence={detail.evidence} busy={busy} onDownload={(item) =>
+                    run(async () => {
+                      const response = await fetch(apiUrl(item.downloadPath), {
+                        headers: { Authorization: `Bearer ${token}` },
+                      });
+                      if (!response.ok) throw new Error("Download unavailable.");
+                      const blob = await response.blob();
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "evidence";
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    })
+                  } />
                   <div className="actions">
                     <button
                       disabled={busy}
@@ -1417,7 +1337,7 @@ export default function Home() {
                         })
                       }
                     >
-                      Run agent
+                      Generate recommendation
                     </button>
                     <button
                       className="secondary"
@@ -1453,7 +1373,7 @@ export default function Home() {
                     >
                       Unseal review
                     </button>
-                    <span className="muted">{detail.recommendationStatus}</span>
+                    <span className="case-help" role="status">{{ NONE: "No recommendation yet.", CURRENT: "Recommendation is current for the reviewed evidence.", STALE: "Recommendation is out of date. Run the agent again after reviewing the evidence." }[detail.recommendationStatus] || "Recommendation status unavailable."}</span>
                   </div>
                   {detail.recommendation && (
                     <RecommendationCard recommendation={detail.recommendation} evidence={detail.evidence} />
@@ -1461,8 +1381,7 @@ export default function Home() {
                   <form onSubmit={(e) => { e.preventDefault(); run(() => decide(e)); }}>
                     <h3>Record a human decision</h3>
                     <p>
-                      Decisions can be recorded after the evidence window
-                      closes.
+                      Decisions can be recorded after the evidence window closes. Recording a decision does not move funds; settlement must be submitted and confirmed separately.
                     </p>
                     <div className="grid">
                       <label>
@@ -1498,7 +1417,7 @@ export default function Home() {
                   )}
                   {settlement && (
                     <div className="notice">
-                      Settlement: {decisionStatusLabel(settlement.state)}{" "}
+                      Settlement status: {decisionStatusLabel(settlement.state)}{" "}
                       {settlement.transactionHash && (
                         <code>{settlement.transactionHash}</code>
                       )}{" "}
