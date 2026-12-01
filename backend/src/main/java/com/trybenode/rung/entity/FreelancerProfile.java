@@ -38,6 +38,11 @@ public class FreelancerProfile {
         this.disputesLost = 0;
     }
 
+    public void verify(String tier) {
+        this.verified = true;
+        this.tier = tier;
+    }
+
     public String getAddress() {
         return address;
     }

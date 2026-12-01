@@ -4,8 +4,8 @@ import com.trybenode.rung.dto.FreelancerResponse;
 import com.trybenode.rung.service.FreelancerService;
 import jakarta.validation.constraints.Pattern;
 
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -34,5 +34,6 @@ public class FreelancerController {
 
         return freelancerService.createMyProfile(jwt.getSubject());
     }
+
 
 }
