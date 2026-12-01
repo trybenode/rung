@@ -18,6 +18,13 @@ changing accounts. Amounts are token base units; windows are seconds. A wallet
 transaction is shown as confirmed only after Stellar RPC returns `SUCCESS`. If its
 outcome is unknown, inspect the displayed transaction hash before retrying.
 
+If connection fails, install or enable Freighter in the same browser as the app,
+unlock it, select Stellar testnet, and approve the connection and sign-in prompts.
+Check `http://localhost:8080/health` and the backend CORS origin if the backend is
+unreachable. Restart the frontend after editing `.env.local`. A missing or stalled
+extension, wrong network, or stalled backend now shows a specific error and allows
+the connection to be retried.
+
 Job creation and metadata storage are separate operations. If funding succeeds but
 metadata storage fails, retry it in the creation screen; after a refresh, open the
 job ID and use **Restore job metadata**. Only the on-chain client can store it.

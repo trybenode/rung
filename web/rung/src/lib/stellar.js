@@ -43,7 +43,8 @@ export async function checkWallet(expectedAddress) {
   if (!available.isConnected) throw new Error('Freighter was not detected. Install or enable the browser extension, then refresh the page.');
   const account = walletError(await withTimeout(expectedAddress ? getAddress : requestAccess, expectedAddress ? 10000 : 60000,
     'Freighter did not respond. Open the extension, unlock it, and approve the request, then try again.')).address;
-  if (!account || (expectedAddress && account !== expectedAddress)) throw new Error('The wallet account changed. Reconnect before continuing.');
+  if (!account) throw new Error('Freighter did not return an address. Unlock it and reconnect.');
+  if (expectedAddress && account !== expectedAddress) throw new Error('The wallet account changed. Reconnect before continuing.');
   const network = walletError(await withTimeout(getNetworkDetails, 10000, 'Freighter did not return its network. Open the extension and try again.'));
   if (network.networkPassphrase !== NETWORK) throw new Error('Switch Freighter to Stellar testnet before continuing.');
   return account;

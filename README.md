@@ -3,11 +3,11 @@
 Milestone-based payment protection on Stellar for freelancers and their clients.
  
 A client locks the full project payment in a Soroban smart contract. The freelancer is paid as each
-milestone is approved. If the client goes quiet, the payment releases on its own. If they disagree,
+milestone is approved. If the client goes quiet, anyone can trigger release after the review window. If they disagree,
 the milestone freezes, both sides add evidence, an AI agent recommends a ruling, and a human decides.
 New freelancers get a longer review window for clients, and the window shortens as they build a record.
  
-Status: MVP on Stellar testnet. Built for the Stellar Buildathon (Nigeria).
+Status: testnet MVP in development. The updated contract is deployed on Stellar testnet; the complete browser-to-settlement workflow still needs live verification.
  
 ## How it works
  
@@ -21,7 +21,7 @@ Status: MVP on Stellar testnet. Built for the Stellar Buildathon (Nigeria).
    freelancer, refunds the client, or splits it. The arbiter fee is fixed and the same whichever side wins.
 Three different addresses are involved: client, freelancer and arbiter. They must all be different.
 The arbiter can only choose how one disputed milestone is divided. It cannot send money anywhere else.
-Every path has a way out, so funds are never stuck: client silent, arbiter silent, freelancer never
+The contract includes recovery paths for: client silent, arbiter silent, freelancer never
 accepts, or freelancer goes quiet.
  
 **Trust tiers** (New, Early, Established, Top) are shown to clients and set the review window. They never limit
@@ -35,8 +35,7 @@ how much a freelancer can earn. A freelancer with a track record elsewhere can s
   screen for rulings.
 - Backend: profiles and tiers, evidence storage and hashing, dispute queue, signing the arbiter ruling.
 - Arbiter agent: reads both sides and recommends a ruling. A human always decides.
-**Simulated in the MVP:** identity verification (an admin sets it), naira cash-in and cash-out (test tokens
-instead), and one platform account signing as the arbiter.
+**MVP limits:** document matching is not identity verification and real-document intake is disabled by default. Naira cash-in and cash-out are simulated with test tokens; one platform account signs as the arbiter.
  
 **After the MVP:** real identity checks, cash-out through Stellar anchors, a panel of human reviewers,
 mainnet and USDC, importing work history from other platforms.
@@ -49,7 +48,7 @@ web/                Web app
 backend/            API, database, evidence, tiers
 agent/              Arbiter agent
 docs/               INTERFACE.md (contract spec), API.md, SPLIT.md, DEMO_CLI.md, POSITIONING.md
-deployments/        testnet.json with the deployed contract ID and public addresses
+deployments/        public testnet deployment manifest and example
 ```
  
 Each folder with code has its own README for how to run it. If your `Cargo.toml` is at the repo root,
@@ -66,7 +65,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustc --version
 rustup target add wasm32v1-none
  
-# Stellar CLI (a prebuilt binary; Homebrew may compile it from source, which is slow)
+# Stellar CLI 30 or newer (required by Soroban SDK 30; a prebuilt binary avoids a slow source build)
 curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | sh
 stellar --version
 ```
@@ -103,17 +102,19 @@ stellar contract deploy \
 ```
  
 `fee_bps 200` is a 2% platform fee. The contract refuses anything above 10%.
-Put the new contract ID and the public addresses in `deployments/testnet.json`.
+The current deployment and public testnet accounts are recorded in `deployments/testnet.json`. The local test-only keys are kept in the ignored `.stellar/` directory. Testnet can reset, so verify the contract before relying on it.
  
 **6. Try it.** `docs/DEMO_CLI.md` walks through a full job from the terminal: create, accept, submit,
 approve, auto-release, dispute and ruling. To print the exact argument names for any function, add
 `-- --help` after the function name.
  
-**7. Run the web app and backend.** See `web/README.md` and `backend/README.md`.
+**7. Run the web app and backend.** See `web/rung/README.md`, `backend/README.md`, and `docs/IMPLEMENTATION.md`.
+
+For a public synthetic-data-only hosted testnet, see [the deployment runbook](docs/HOSTED_TESTNET.md).
  
 ## Rules
  
 - Testnet only. Never commit secret keys or `.env` files. Copy the `.env.example` files and fill them locally.
 - Contract changes go through the contract owner, with `docs/INTERFACE.md` updated in the same change.
 - Read `docs/SPLIT.md` before working in someone else's folder.
- 
+

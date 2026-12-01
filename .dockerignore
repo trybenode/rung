@@ -1,0 +1,10 @@
+.git
+**/.env
+**/.env.*
+**/.venv
+**/node_modules
+**/target
+**/__pycache__
+**/.next
+.stellar
+deployments/testnet.json
