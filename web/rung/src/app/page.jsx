@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
+import PublicIntro from "../components/PublicIntro";
+import { DurationField, WindowSummary } from "../components/TimeWindows";
 import {
   address as scAddress,
   amounts,
@@ -47,6 +49,11 @@ const decisionStatusLabel = (status) =>
     CONFIRMED: "Confirmed on chain",
     FAILED: "Settlement failed",
   })[status] || status;
+const contractStatusLabel = (status) => ({
+  AwaitingAcceptance: "Awaiting acceptance", Active: "Active", Completed: "Completed",
+  Cancelled: "Cancelled", Pending: "Not submitted", Submitted: "Awaiting review",
+  Disputed: "In dispute", Released: "Released", Refunded: "Refunded", Split: "Split",
+})[status] || status;
 
 const discoveryStatus = (state) => ({
   UNINITIALIZED: "Job discovery has not started yet. Open a job by ID while the index is being set up.",
@@ -107,47 +114,12 @@ function RecommendationCard({ recommendation, evidence }) {
   );
 }
 
-function DurationField({ name, label, description, value, onChange, unit, onUnitChange, defaultValue }) {
-  return (
-    <div className="duration-field">
-      <label htmlFor={`duration-${name}`}>{label}</label>
-      <div className="duration-input">
-        <input id={`duration-${name}`} name={name} type="number" min="1" step="1" required
-          {...(onChange ? { value, onChange } : { defaultValue })} />
-        <select name={`${name}Unit`} aria-label={`${label} unit`}
-          {...(onUnitChange ? { value: unit, onChange: onUnitChange } : { defaultValue: "days" })}>
-          <option value="days">Days</option>
-          <option value="hours">Hours</option>
-          <option value="minutes">Minutes</option>
-          <option value="seconds">Seconds</option>
-        </select>
-      </div>
-      <small>{description}</small>
-    </div>
-  );
-}
-
-function WindowSummary({ terms }) {
-  if (!terms) return null;
-  return (
-    <div className="window-summary" aria-label="Agreement time windows">
-      {[
-        ["Review", terms.reviewWindow],
-        ["Evidence", terms.disputeWindow],
-        ["Arbiter", terms.arbiterWindow],
-        ["Inactivity", terms.inactivityWindow],
-      ].map(([label, duration]) => (
-        <div key={label}><span>{label} window</span><strong>{formatDuration(duration)}</strong></div>
-      ))}
-    </div>
-  );
-}
-
 export default function Home() {
   const [wallet, setWallet] = useState("");
   const [token, setToken] = useState("");
   const [screen, setScreen] = useState("jobs");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [jobId, setJobId] = useState("");
@@ -172,6 +144,7 @@ export default function Home() {
   const [selectedToken, setSelectedToken] = useState(TOKEN);
   const [tokenSearch, setTokenSearch] = useState("");
   const [milestoneInput, setMilestoneInput] = useState("");
+  const [jobPreview, setJobPreview] = useState(null);
   const [reviewWindow, setReviewWindow] = useState("7");
   const [reviewUnit, setReviewUnit] = useState("days");
   const createForm = useRef(null);
@@ -182,15 +155,19 @@ export default function Home() {
   const canReviewIdentity = scopes.includes("rung.identity_review");
 
   async function run(action) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setError("");
     setMessage("");
     setBusy(true);
     try {
       await action();
     } catch (e) {
+      if (e.message === "The wallet account changed. Reconnect before continuing.") disconnect();
       setMessage("");
       setError(e.message || "Something went wrong.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -223,10 +200,12 @@ export default function Home() {
   function disconnect() {
     setWallet("");
     setToken("");
+    setJobId("");
     setJob(null);
     setArbiterDecisions({});
     setMyJobs(null);
     setMetadata(null);
+    setEvidence({});
     setDetail(null);
     setIdentity(null);
     setReviews(null);
@@ -236,8 +215,17 @@ export default function Home() {
     setDecisionError("");
     setSettlement(null);
     setPendingMetadata(null);
+    setJobPreview(null);
     setProfile(null);
     setReputation(null);
+    setFreelancerAddress("");
+    setTierHint("");
+    setTokenSearch("");
+    setSelectedToken(TOKEN);
+    setMilestoneInput("");
+    setReviewWindow("7");
+    setReviewUnit("days");
+    setScreen("jobs");
     setMessage("Wallet disconnected.");
   }
   async function loadJob(value = jobId) {
@@ -318,12 +306,17 @@ export default function Home() {
         acceptanceCriteria,
       })),
     };
+    setJobPreview({ rows, contractTerms, draft, paymentToken, freelancer: String(data.get("freelancer")), total: sumTokenAmounts(rows.map((row) => row.amount)) });
+  }
+  async function confirmCreateJob() {
+    if (!jobPreview) return;
+    const { rows, contractTerms, draft, paymentToken, freelancer } = jobPreview;
     const result = await invoke(
       wallet,
       "create_job",
       [
         scAddress(wallet),
-        scAddress(String(data.get("freelancer"))),
+        scAddress(freelancer),
         scAddress(ARBITER),
         scAddress(paymentToken.address),
         amounts(rows.map((row) => String(row.amount))),
@@ -340,6 +333,7 @@ export default function Home() {
     setJobId(String(result.value));
     await request("/jobs", token, post(saved));
     setPendingMetadata(null);
+    setJobPreview(null);
     resetCreateForm();
     await loadJob(String(result.value));
     setMessage(`Job ${result.value} funded and metadata saved.`);
@@ -385,6 +379,7 @@ export default function Home() {
     setSelectedToken(TOKEN);
     setTokenSearch("");
     setMilestoneInput("");
+    setJobPreview(null);
     setReviewWindow("7");
     setReviewUnit("days");
     setTierHint("");
@@ -554,6 +549,7 @@ export default function Home() {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">R</span>
@@ -562,8 +558,8 @@ export default function Home() {
             <small>WORK WITH CONFIDENCE</small>
           </div>
         </div>
-        <div className="workspace-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">
+        {wallet && <div className="workspace-label">WORKSPACE</div>}
+        {wallet && <nav aria-label="Main navigation">
           {[
             ["jobs", "Overview"],
             ["create", "Create a job"],
@@ -573,18 +569,19 @@ export default function Home() {
             <button
               key={key}
               className={screen === key ? "nav-item active" : "nav-item"}
+              aria-current={screen === key ? "page" : undefined}
               onClick={() => setScreen(key)}
             >
               {label}
             </button>
           ))}
-        </nav>
+        </nav>}
         <div className="sidebar-note">
           <span className="status-dot" /> Stellar testnet{" "}
           <p>Test funds only. Contract state is the source of truth.</p>
         </div>
       </aside>
-      <main className="main">
+      <main className="main" id="main-content">
         <header className="topbar">
           <div>
             <span className="eyebrow">MILESTONE ESCROW</span>
@@ -608,7 +605,7 @@ export default function Home() {
               </>
             ) : (
               <button disabled={busy} onClick={() => run(connect)}>
-                Connect Freighter <span>↗</span>
+                Connect Freighter
               </button>
             )}
           </div>
@@ -629,37 +626,7 @@ export default function Home() {
               {message}
             </div>
           )}
-          {!wallet && (
-            <section className="welcome">
-              <span className="eyebrow">A CLEARER WAY TO WORK</span>
-              <h2>
-                Good work deserves
-                <br />
-                <em>a clear path to payment.</em>
-              </h2>
-              <p>
-                Protect project milestones with transparent escrow on Stellar.
-                Connect your testnet wallet to get started.
-              </p>
-              <button disabled={busy} onClick={() => run(connect)}>
-                Connect your wallet <span>↗</span>
-              </button>
-              <div className="welcome-steps">
-                <div>
-                  <b>01</b>
-                  <span>Agree on milestones</span>
-                </div>
-                <div>
-                  <b>02</b>
-                  <span>Fund the contract</span>
-                </div>
-                <div>
-                  <b>03</b>
-                  <span>Work with confidence</span>
-                </div>
-              </div>
-            </section>
-          )}
+          {!wallet && <PublicIntro busy={busy} onConnect={() => run(connect)} />}
           {wallet && screen === "jobs" && (
             <>
               <div className="section-head">
@@ -753,7 +720,7 @@ export default function Home() {
                           <strong>
                             {item.title || "Metadata unavailable"}
                           </strong>
-                          <span>{item.status} →</span>
+                          <span>{contractStatusLabel(item.status)}</span>
                         </button>
                       ))
                     ) : (
@@ -813,7 +780,7 @@ export default function Home() {
                           "Off-chain metadata is unavailable. Contract state is shown below."}
                       </p>
                     </div>
-                    <span className="pill">{job.status}</span>
+                    <span className="pill">{contractStatusLabel(job.status)}</span>
                   </div>
                   {!metadata && wallet === job.client && (
                     <section className="card">
@@ -822,7 +789,7 @@ export default function Home() {
                         Enter the original terms for this funded job; this does
                         not create another on-chain job.
                       </p>
-                      <form onSubmit={(e) => run(() => recoverMetadata(e))}>
+                      <form onSubmit={(e) => { e.preventDefault(); run(() => recoverMetadata(e)); }}>
                         <label>
                           Job title
                           <input name="title" required maxLength={200} />
@@ -911,7 +878,7 @@ export default function Home() {
                         </div>
                         <div className="amount">
                           <strong>{jobToken ? `${formatTokenAmount(m.amount, jobToken.decimals)} ${jobToken.symbol}` : `${m.amount} base units`}</strong>
-                          <span className="pill">{m.status}</span>
+                          <span className="pill">{contractStatusLabel(m.status)}</span>
                         </div>
                       </div>
                       <div className="actions">
@@ -1022,7 +989,8 @@ export default function Home() {
                           [job.client, job.freelancer].includes(wallet))) && (
                         <form
                           className="evidence-form"
-                          onSubmit={(e) =>
+                          onSubmit={(e) => {
+                            e.preventDefault();
                             run(() =>
                               evidenceAction(
                                 e,
@@ -1033,8 +1001,8 @@ export default function Home() {
                                     ? "raise_dispute"
                                     : "add_evidence",
                               ),
-                            )
-                          }
+                            );
+                          }}
                         >
                           <label>
                             Evidence file{" "}
@@ -1091,7 +1059,7 @@ export default function Home() {
                         [job.client, job.freelancer].includes(wallet) && (
                           <form
                             className="statement-form"
-                            onSubmit={(e) => run(() => statement(e, index))}
+                            onSubmit={(e) => { e.preventDefault(); run(() => statement(e, index)); }}
                           >
                             <label>
                               Statement
@@ -1120,7 +1088,7 @@ export default function Home() {
                 The full amount is funded on-chain when you create the job.
                 Enter amounts in the selected token. Choose a duration for each window.
               </p>
-              <form ref={createForm} onSubmit={(e) => run(() => createJob(e))}>
+              <form ref={createForm} onChange={() => setJobPreview(null)} onSubmit={(e) => { e.preventDefault(); run(() => createJob(e)); }}>
                 <div className="grid">
                   <label>
                     Job title
@@ -1211,9 +1179,29 @@ export default function Home() {
                     required
                   />
                 </label>
-                <button disabled={busy}>
-                  Create & fund job <span>↗</span>
-                </button>
+                <button disabled={busy}>Review job</button>
+                {jobPreview && (
+                  <section className="review-panel" aria-labelledby="job-review-title">
+                    <h3 id="job-review-title">Review before signing</h3>
+                    <p>Creating this job asks your wallet to lock the full amount on Stellar testnet.</p>
+                    <dl>
+                      <div><dt>Job</dt><dd>{jobPreview.draft.title}</dd></div>
+                      <div><dt>Freelancer</dt><dd><code>{jobPreview.freelancer}</code></dd></div>
+                      <div><dt>Amount to fund</dt><dd>{formatTokenAmount(jobPreview.total, jobPreview.paymentToken.decimals)} {jobPreview.paymentToken.symbol}</dd></div>
+                      <div><dt>Payment token</dt><dd>{jobPreview.paymentToken.name} ({jobPreview.paymentToken.symbol}) · Stellar testnet<br /><code>{jobPreview.paymentToken.address}</code></dd></div>
+                      <div><dt>Dispute reviewer</dt><dd>Rung’s designated arbiter<br /><code>{ARBITER}</code></dd></div>
+                      <div><dt>Arbiter fee per disputed milestone</dt><dd>{formatTokenAmount(jobPreview.contractTerms.arbiter_fee, jobPreview.paymentToken.decimals)} {jobPreview.paymentToken.symbol}</dd></div>
+                      <div><dt>Review window</dt><dd>{formatDuration(jobPreview.contractTerms.review_window)}</dd></div>
+                      <div><dt>Evidence window</dt><dd>{formatDuration(jobPreview.contractTerms.dispute_window)}</dd></div>
+                      <div><dt>Arbiter window</dt><dd>{formatDuration(jobPreview.contractTerms.arbiter_window)}</dd></div>
+                      <div><dt>Inactivity window</dt><dd>{formatDuration(jobPreview.contractTerms.inactivity_window)}</dd></div>
+                    </dl>
+                    <h4>Milestones</h4>
+                    <ol>{jobPreview.rows.map((row, index) => <li key={index}><strong>{row.title}</strong> · {formatTokenAmount(row.amount, jobPreview.paymentToken.decimals)} {jobPreview.paymentToken.symbol}<br />{row.acceptanceCriteria}</li>)}</ol>
+                    <p>Platform fees and network fees may apply. Check the wallet transaction before signing.</p>
+                    <button type="button" disabled={busy} onClick={() => run(confirmCreateJob)}>Continue to wallet</button>
+                  </section>
+                )}
               </form>
               {pendingMetadata && (
                 <div className="notice error">
@@ -1470,7 +1458,7 @@ export default function Home() {
                   {detail.recommendation && (
                     <RecommendationCard recommendation={detail.recommendation} evidence={detail.evidence} />
                   )}
-                  <form onSubmit={(e) => run(() => decide(e))}>
+                  <form onSubmit={(e) => { e.preventDefault(); run(() => decide(e)); }}>
                     <h3>Record a human decision</h3>
                     <p>
                       Decisions can be recorded after the evidence window
@@ -1510,7 +1498,7 @@ export default function Home() {
                   )}
                   {settlement && (
                     <div className="notice">
-                      Settlement: {settlement.state}{" "}
+                      Settlement: {decisionStatusLabel(settlement.state)}{" "}
                       {settlement.transactionHash && (
                         <code>{settlement.transactionHash}</code>
                       )}{" "}
@@ -1613,7 +1601,7 @@ export default function Home() {
               <div className="grid">
                 <section className="card">
                   <h3>Your profile</h3>
-                  <form onSubmit={(e) => run(() => identityProfile(e))}>
+                  <form onSubmit={(e) => { e.preventDefault(); run(() => identityProfile(e)); }}>
                     <label>
                       Full name
                       <input name="name" required maxLength={200} />
@@ -1627,7 +1615,7 @@ export default function Home() {
                 </section>
                 <section className="card">
                   <h3>Submit document</h3>
-                  <form onSubmit={(e) => run(() => identityDocument(e))}>
+                  <form onSubmit={(e) => { e.preventDefault(); run(() => identityDocument(e)); }}>
                     <label>
                       Issuing country code
                       <input
@@ -1738,7 +1726,7 @@ export default function Home() {
                       >
                         Download document
                       </button>
-                      <form onSubmit={(e) => run(() => decideIdentity(e))}>
+                      <form onSubmit={(e) => { e.preventDefault(); run(() => decideIdentity(e)); }}>
                         <label>
                           Decision
                           <select name="code">
