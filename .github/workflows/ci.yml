@@ -80,7 +80,16 @@ jobs:
           targets: wasm32v1-none
       - run: cargo test --locked
         working-directory: contracts/escrow
-      - run: cargo build --locked --target wasm32v1-none --release
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/stellar-cli.tar.gz"
+          echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  $RUNNER_TEMP/stellar-cli.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/stellar-cli.tar.gz" -C "$RUNNER_TEMP" stellar
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$RUNNER_TEMP/stellar" "$HOME/.local/bin/stellar"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/stellar" --version
+      - run: stellar contract build --locked
         working-directory: contracts/escrow
   container:
     runs-on: ubuntu-latest
