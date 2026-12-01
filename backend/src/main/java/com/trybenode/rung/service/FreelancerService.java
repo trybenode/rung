@@ -65,6 +65,7 @@ public class FreelancerService {
         FreelancerProfile profile = repository.findById(address)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Freelancer profile not found"));
         profile.verify(tier);
+        jdbc.update("UPDATE freelancer_profiles SET tier_origin='MANUAL' WHERE address=?",address);
         jdbc.update("INSERT INTO admin_audit (actor_address, target_address, action, tier) VALUES (?, ?, 'VERIFY', ?)", actor, address, tier);
         return getFreelancerProfile(address);
     }
