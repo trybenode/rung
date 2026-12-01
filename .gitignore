@@ -6,6 +6,7 @@ node_modules/
 .stellar/
 .DS_Store
 .next/
+web/rung/out/
 __pycache__/
 .venv/
 test_snapshots/

@@ -257,6 +257,43 @@ fn dispute_freezes_the_milestone() {
 }
 
 #[test]
+fn ruling_rejects_stale_evidence_without_transferring() {
+    let c = setup();
+    let id = disputed_job(&c);
+    assert_eq!(c.escrow.get_dispute(&id, &0).evidence_version, 0);
+    c.escrow.add_evidence(&id, &0, &c.freelancer, &hash(&c.env, 9));
+    assert_eq!(c.escrow.get_dispute(&id, &0).evidence_version, 1);
+    at(&c, 1_250);
+    assert_eq!(
+        c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0),
+        Err(Ok(Error::EvidenceChanged))
+    );
+    assert_eq!(bal(&c, &c.escrow.address), 600);
+    assert_eq!(bal(&c, &c.arbiter), 0);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &1);
+    assert_eq!(bal(&c, &c.arbiter), ARBITER_FEE);
+}
+
+#[test]
+fn ruling_waits_for_the_evidence_window() {
+    let c = setup();
+    let id = disputed_job(&c);
+    at(&c, 1_249);
+    assert_eq!(c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0), Err(Ok(Error::WindowOpen)));
+    assert_eq!(bal(&c, &c.escrow.address), 600);
+    at(&c, 1_250);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0);
+    assert_eq!(bal(&c, &c.arbiter), ARBITER_FEE);
+}
+
+#[test]
+fn basis_points_do_not_overflow_for_valid_amounts() {
+    assert_eq!(mul_bps(i128::MAX, 0), 0);
+    assert_eq!(mul_bps(i128::MAX, 10_000), i128::MAX);
+    assert_eq!(mul_bps(i128::MAX, 5_000), i128::MAX / 2);
+}
+
+#[test]
 fn cannot_dispute_after_review_window() {
     let c = setup();
     let id = active_job(&c);
@@ -269,7 +306,8 @@ fn cannot_dispute_after_review_window() {
 fn ruling_to_freelancer() {
     let c = setup();
     let id = disputed_job(&c);
-    c.escrow.resolve_dispute(&id, &0, &Ruling::ToFreelancer, &hash(&c.env, 3));
+    at(&c, 1_250);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToFreelancer, &hash(&c.env, 3), &0);
     // Arbiter 5; pool 95; platform fee 2% of 95 = 1; freelancer 94.
     assert_eq!(bal(&c, &c.arbiter), 5);
     assert_eq!(bal(&c, &c.platform), 1);
@@ -284,7 +322,8 @@ fn ruling_to_freelancer() {
 fn ruling_to_client() {
     let c = setup();
     let id = disputed_job(&c);
-    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3));
+    at(&c, 1_250);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0);
     assert_eq!(bal(&c, &c.arbiter), 5);
     assert_eq!(bal(&c, &c.freelancer), 0);
     assert_eq!(bal(&c, &c.platform), 0); // no platform fee on money returned to the client
@@ -296,7 +335,8 @@ fn ruling_to_client() {
 fn ruling_split() {
     let c = setup();
     let id = disputed_job(&c);
-    c.escrow.resolve_dispute(&id, &0, &Ruling::Split(6_000), &hash(&c.env, 3));
+    at(&c, 1_250);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::Split(6_000), &hash(&c.env, 3), &0);
     // Pool 95: freelancer share 57, client 38. Fee on 57 = 1. Freelancer nets 56.
     assert_eq!(bal(&c, &c.arbiter), 5);
     assert_eq!(bal(&c, &c.freelancer), 56);
@@ -311,7 +351,7 @@ fn bad_split_rulings_rejected() {
     let id = disputed_job(&c);
     for bps in [0u32, 10_000, 20_000] {
         assert_eq!(
-            c.escrow.try_resolve_dispute(&id, &0, &Ruling::Split(bps), &hash(&c.env, 3)),
+            c.escrow.try_resolve_dispute(&id, &0, &Ruling::Split(bps), &hash(&c.env, 3), &0),
             Err(Ok(Error::BadRuling))
         );
     }
@@ -323,7 +363,8 @@ fn arbiter_fee_is_the_same_whichever_side_wins() {
     for ruling in [Ruling::ToFreelancer, Ruling::ToClient, Ruling::Split(5_000)] {
         let c = setup();
         let id = disputed_job(&c);
-        c.escrow.resolve_dispute(&id, &0, &ruling, &hash(&c.env, 3));
+        at(&c, 1_250);
+        c.escrow.resolve_dispute(&id, &0, &ruling, &hash(&c.env, 3), &0);
         assert_eq!(bal(&c, &c.arbiter), ARBITER_FEE);
     }
 }
@@ -333,7 +374,8 @@ fn money_is_conserved_in_every_ruling() {
     for ruling in [Ruling::ToFreelancer, Ruling::ToClient, Ruling::Split(3_333), Ruling::Split(9_999)] {
         let c = setup();
         let id = disputed_job(&c);
-        c.escrow.resolve_dispute(&id, &0, &ruling, &hash(&c.env, 3));
+        at(&c, 1_250);
+        c.escrow.resolve_dispute(&id, &0, &ruling, &hash(&c.env, 3), &0);
         let paid_out = bal(&c, &c.buyer) - 400
             + bal(&c, &c.freelancer)
             + bal(&c, &c.platform)
@@ -349,15 +391,16 @@ fn resolve_needs_a_dispute() {
     let id = active_job(&c);
     c.escrow.submit_milestone(&id, &0, &hash(&c.env, 1));
     assert_eq!(
-        c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3)),
+        c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0),
         Err(Ok(Error::WrongState))
     );
     // And a settled dispute cannot be ruled on again.
     let c2 = setup();
     let id2 = disputed_job(&c2);
-    c2.escrow.resolve_dispute(&id2, &0, &Ruling::ToClient, &hash(&c2.env, 3));
+    at(&c2, 1_250);
+    c2.escrow.resolve_dispute(&id2, &0, &Ruling::ToClient, &hash(&c2.env, 3), &0);
     assert_eq!(
-        c2.escrow.try_resolve_dispute(&id2, &0, &Ruling::ToFreelancer, &hash(&c2.env, 4)),
+        c2.escrow.try_resolve_dispute(&id2, &0, &Ruling::ToFreelancer, &hash(&c2.env, 4), &0),
         Err(Ok(Error::WrongState))
     );
 }
@@ -410,7 +453,7 @@ fn arbiter_timeout_gives_a_default_split() {
     assert_eq!(c.escrow.get_job(&id).milestones.get(0).unwrap().status, MilestoneStatus::Split);
     // The arbiter cannot rule after the default has happened.
     assert_eq!(
-        c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3)),
+        c.escrow.try_resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0),
         Err(Ok(Error::WrongState))
     );
 }
@@ -419,7 +462,8 @@ fn arbiter_timeout_gives_a_default_split() {
 fn job_continues_after_a_ruling_and_completes() {
     let c = setup();
     let id = disputed_job(&c);
-    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3));
+    at(&c, 1_250);
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 3), &0);
     // Milestone 1: approved. Milestone 2: auto-released.
     c.escrow.submit_milestone(&id, &1, &hash(&c.env, 4));
     c.escrow.approve_milestone(&id, &1);
@@ -503,7 +547,8 @@ fn each_action_requires_the_right_signer() {
     assert_eq!(c.env.auths()[0].0, c.buyer);
     c.escrow.add_evidence(&id, &0, &c.freelancer, &hash(&c.env, 3));
     assert_eq!(c.env.auths()[0].0, c.freelancer);
-    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 4));
+    at(&c, 1_200); // raised at 1000; the 200-second evidence window has closed
+    c.escrow.resolve_dispute(&id, &0, &Ruling::ToClient, &hash(&c.env, 4), &1);
     assert_eq!(c.env.auths()[0].0, c.arbiter);
     c.escrow.submit_milestone(&id, &1, &hash(&c.env, 5));
     c.escrow.approve_milestone(&id, &1);
@@ -521,4 +566,38 @@ fn cancel_and_reclaim_need_the_client() {
     at(&c2, 5_000);
     c2.escrow.reclaim_inactive(&id2);
     assert_eq!(c2.env.auths()[0].0, c2.buyer);
+}
+
+#[test]
+fn accessing_a_live_job_extends_job_and_instance_ttl() {
+    use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
+    let c=setup();
+    c.env.ledger().set_sequence_number(1);
+    let id=active_job(&c);
+    c.env.ledger().set_sequence_number(400_002);
+    c.escrow.get_job(&id);
+    c.env.as_contract(&c.escrow.address, || {
+        assert!(c.env.storage().persistent().get_ttl(&DataKey::Job(id)) >= BUMP_TO - 1);
+        assert!(c.env.storage().instance().get_ttl() >= BUMP_TO - 1);
+    });
+}
+
+// These ScVal fixtures are also checked against the JavaScript wallet encoder.
+#[test]
+fn frontend_wire_values_match_contract_types() {
+    use soroban_sdk::{Bytes, xdr::ToXdr};
+    fn fixture(env: &Env, hex: &str) -> Bytes {
+        let mut result = Bytes::new(env);
+        fn digit(c: u8) -> u8 {
+            match c { b'0'..=b'9' => c - b'0', b'a'..=b'f' => c - b'a' + 10, _ => panic!("bad fixture") }
+        }
+        for pair in hex.trim().as_bytes().chunks_exact(2) {
+            result.push_back(digit(pair[0]) * 16 + digit(pair[1]));
+        }
+        result
+    }
+    let env = Env::default();
+    assert_eq!(terms().to_xdr(&env), fixture(&env, include_str!("../test_vectors/terms.hex")));
+    assert_eq!(vec![&env, 100i128, 200, 300].to_xdr(&env), fixture(&env, include_str!("../test_vectors/milestones.hex")));
+    assert_eq!(BytesN::from_array(&env, &[0xab; 32]).to_xdr(&env), fixture(&env, include_str!("../test_vectors/evidence.hex")));
 }

@@ -1,0 +1,8 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contractId": "",
+  "tokenContractId": "",
+  "deploymentLedger": null,
+  "note": "Example only: populate with public values after an authorized deployment."
+}
