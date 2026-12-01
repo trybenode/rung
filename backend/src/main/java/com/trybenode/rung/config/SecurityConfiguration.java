@@ -2,6 +2,7 @@ package com.trybenode.rung.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -10,8 +11,17 @@ import org.springframework.security.web.SecurityFilterChain;
 
 @Configuration
 public class SecurityConfiguration {
-	@Bean
-	SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    @Bean
+    @Order(1)
+    SecurityFilterChain agentFilterChain(HttpSecurity http) throws Exception {
+        return http.securityMatcher("/internal/agent/**").csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll()).build();
+    }
+
+    @Bean
+    @Order(2)
+    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 		return http
 				.csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -22,9 +32,10 @@ public class SecurityConfiguration {
 				.authorizeHttpRequests(authorize -> authorize
 						// public endpoints
 						.requestMatchers(HttpMethod.POST, "/auth/challenge", "/auth/verify").permitAll()
-						.requestMatchers(HttpMethod.GET, "/health", "/freelancers/**").permitAll()
+						.requestMatchers(HttpMethod.GET, "/health", "/ready", "/freelancers/**").permitAll()
 						.requestMatchers("/admin/**").hasAuthority("SCOPE_rung.admin")
-						.requestMatchers("/support/**", "/disputes/*/*/analyze").hasAuthority("SCOPE_rung.arbiter")
+                        .requestMatchers("/identity/reviews/**").hasAuthority("SCOPE_rung.identity_review")
+						.requestMatchers("/support/**", "/disputes/*/*/analyze", "/disputes/*/*/recommendation").hasAuthority("SCOPE_rung.arbiter")
 						.anyRequest().authenticated())
 				.oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
 				.build();
